@@ -18,6 +18,9 @@ export const configMixin = {
   },
 
   checkConfigChange (prevProps, props) {
+    if (prevProps.config.keywords !== props.config.keywords) {
+      this.keywordAddon?.setKeywords(props.config.keywords)
+    }
     for (const k of this.terminalConfigProps) {
       const { name, type } = k
       const prev = this.getValue(prevProps, type, name)
@@ -31,6 +34,13 @@ export const configMixin = {
           this.originalFontSize = curr
           this.setState({ fontSizeChanged: false })
         }
+      }
+    }
+
+    if (this.term && prevProps.config.terminalWordSeparator !== props.config.terminalWordSeparator) {
+      this.term.options.wordSeparator = props.config.terminalWordSeparator
+      if (this.pausedTerm) {
+        this.pausedTerm.options.wordSeparator = this.term.options.wordSeparator
       }
     }
 
@@ -97,9 +107,7 @@ export const configMixin = {
       currSftpFollow &&
       this.isLocal() &&
       isWin &&
-      // PowerShell reports its cwd (see shell.js), so the follow feature does
-      // work there; only the shells that cannot report one are unsupported.
-      this.startupQueue.getLocalShellType() !== 'powershell'
+      !this.startupQueue.canInjectShellIntegration()
     ) {
       return this.warnSftpFollowUnsupported()
     }

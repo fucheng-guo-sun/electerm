@@ -26,7 +26,8 @@ const getPort = require('./get-port')
 const globalState = require('./glob-state')
 const webviewHandler = require('./webview-handler')
 const { installNavGuard } = require('./nav-guard')
-const { getTitleBarOptions, windowBackground } = require('./title-bar')
+const { getTitleBarOptions } = require('./title-bar')
+const { getStartupTheme } = require('./startup-theme')
 
 // A crashed / reloaded renderer leaves the window object alive, and sending to
 // it then throws "Render frame was disposed before WebFrameMain could be
@@ -44,7 +45,10 @@ function safeSend (win, channel, data) {
 
 exports.createWindow = async function (userConfig) {
   globalState.set('closeAction', 'closeApp')
-  const { maximized, ...bounds } = await getWindowSize()
+  const [{ maximized, ...bounds }, startupTheme] = await Promise.all([
+    getWindowSize(),
+    getStartupTheme(userConfig.theme)
+  ])
   const { useSystemTitleBar = defaults.useSystemTitleBar } = userConfig
   // Windows always keeps the native frame (window controls overlay, see
   // title-bar.js), so the renderer must treat the frame as the system one there
@@ -53,14 +57,20 @@ exports.createWindow = async function (userConfig) {
   globalState.set('systemTitleBar', isWin || !!useSystemTitleBar)
   const win = new BrowserWindow({
     ...bounds,
+    // Correct Windows frame/DPI rounding before the first visible rectangle.
+    show: !isWin,
     fullscreenable: true,
     minWidth: minWindowWidth,
     minHeight: minWindowHeight,
     title: packInfo.name,
-    backgroundColor: windowBackground,
+    backgroundColor: startupTheme.main,
     // frame / transparent / titleBarStyle / titleBarOverlay, per platform
-    ...getTitleBarOptions(useSystemTitleBar, isWin),
+    ...getTitleBarOptions(useSystemTitleBar, isWin, startupTheme),
     webPreferences: {
+      // Match store.zoom's limits before the loading logo is first painted.
+      zoomFactor: Number.isFinite(userConfig.zoom)
+        ? Math.min(8, Math.max(0.5, userConfig.zoom))
+        : 1,
       contextIsolation: true,
       nodeIntegration: false,
       enableRemoteModule: false,
@@ -76,7 +86,9 @@ exports.createWindow = async function (userConfig) {
   if (isWin) applyWindowsWindowBounds(win, bounds)
   ensureWindowVisible(win, screen)
   if (isWin) {
+    // maximize() also shows a hidden window. Don't show the normal size first.
     if (maximized) win.maximize()
+    else win.show()
     trackWindowsWindowState(win, screen)
   }
   // hides the traffic lights
@@ -96,6 +108,7 @@ exports.createWindow = async function (userConfig) {
   webviewHandler.init(win)
 
   globalState.set('win', win)
+  globalState.set('startupTheme', startupTheme)
 
   // A backend that cannot bind its port used to leave this await pending
   // forever: window created, nothing in it, no message, app just sits there.

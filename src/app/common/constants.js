@@ -36,6 +36,7 @@ exports.instSftpKeys = [
   'list',
   'listPage',
   'acceptDirectory',
+  'discardDirectory',
   'download',
   'upload',
   'mkdir',
@@ -52,5 +53,7 @@ exports.instSftpKeys = [
   'mv',
   'cp',
   'readFile',
-  'writeFile'
+  'uploadClipboardImage',
+  'writeFile',
+  'openWithDefaultApp'
 ]

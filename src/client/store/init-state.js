@@ -64,6 +64,10 @@ export default () => {
     loadTime: 0,
     lastDataUpdateTime: 0,
     tabs: [],
+    // Runtime only. A tab may move between panes or have no mounted tab header.
+    tabActivity: new Map(),
+    unseenTabIds: new Set(),
+    ringingTabIds: new Set(),
     activeTabId: '',
     history: [],
     sshConfigs: [],
@@ -115,8 +119,8 @@ export default () => {
     showChatSessions: false,
 
     // sftp
+    splitPaneFocus: null,
     fileOperation: fileOperationsMap.cp, // cp or mv
-    pauseAllTransfer: false,
     transferTab: 'transfer',
     transferHistory: [],
     fileTransfers: [],

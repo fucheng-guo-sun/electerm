@@ -1,4 +1,5 @@
 import { Input, Select, Space, Switch } from 'antd'
+import { auto } from 'manate/react'
 import { MoonOutlined, SunOutlined } from '@ant-design/icons'
 import { isWin, proxyHelpLink } from '../../common/constants'
 import createEditLangLink from '../../common/create-lang-edit-link'
@@ -17,6 +18,21 @@ import LoginPassword from './login-password'
 import StartSession from './start-session-select'
 
 const e = window.translate
+
+const ThemeSelect = auto(function ThemeSelect ({ store, ...props }) {
+  return (
+    <Select
+      {...props} popupMatchSelectWidth={false}
+      onOpenChange={open => {
+        if (open) store.fetchItermThemes().catch(store.onError)
+      }}
+      options={uiThemes(store).map(({ id, name, uiThemeConfig }) => ({
+        value: id,
+        label: <>{isColorDark(uiThemeConfig.main) ? <MoonOutlined /> : <SunOutlined />} {name}</>
+      }))}
+    />
+  )
+})
 
 function EditorCommand ({ id }) {
   const [command, setCommand] = useCustomEditorCommand()
@@ -57,15 +73,7 @@ export default function commonGroups ({ config, store, save }) {
         {
           key: 'theme',
           label: e('uiThemes'),
-          render: props => (
-            <Select
-              {...props} popupMatchSelectWidth={false}
-              options={uiThemes(store).map(({ id, name, uiThemeConfig }) => ({
-                value: id,
-                label: <>{isColorDark(uiThemeConfig.main) ? <MoonOutlined /> : <SunOutlined />} {name}</>
-              }))}
-            />
-          )
+          render: props => <ThemeSelect {...props} store={store} />
         },
         {
           key: 'language',
@@ -116,7 +124,19 @@ export default function commonGroups ({ config, store, save }) {
         { key: 'proxy', placeholder: 'socks5://127.0.0.1:1080' },
         { key: 'sshReadyTimeout', step: 200, label: e('timeoutDesc') },
         { key: 'keepaliveInterval', step: 1000, label: e('keepaliveIntervalDesc') + ' (ms)' },
-        'keyword2FA', 'showHiddenFilesOnSftpStart', 'autoRefreshWhenSwitchToSftp'
+        'keyword2FA'
+      ]
+    },
+    {
+      title: 'SFTP',
+      rows: [
+        'showHiddenFilesOnSftpStart', 'autoRefreshWhenSwitchToSftp',
+        'moveLocalFilesToTrash',
+        {
+          key: 'sftpFileSizeUnit',
+          label: e('size'),
+          aliases: ['MB', 'MiB', 'bytes']
+        }
       ]
     },
     {
@@ -144,7 +164,9 @@ export default function commonGroups ({ config, store, save }) {
           label: e('hotkeyDesc'),
           render: () => <HotkeySetting hotkey={config.hotkey} onSaveConfig={save} />
         },
-        'switchTabOnHover', 'doubleClickToOpenBookmark', 'disableTabIndex', 'onlyShowTitleInTab',
+        { key: 'tabSwitchingOrder', aliases: ['Ctrl+Tab', 'MRU'] },
+        'switchTabOnHover', 'tabDoubleClickAction', 'doubleClickToOpenBookmark',
+        'disableTabIndex', 'onlyShowTitleInTab',
         'disableShortcutBar', 'autoDistributeTabsWhenLayoutChange'
       ]
     },

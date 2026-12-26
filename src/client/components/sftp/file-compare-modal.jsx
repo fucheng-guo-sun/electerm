@@ -6,11 +6,11 @@
 import React, { lazy, Suspense } from 'react'
 import { Spin, Tabs } from 'antd'
 import Modal from '../common/modal'
-import resolve from '../../common/resolve'
+import { fileEntryPath } from '../../common/resolve'
 import { formatFileTime } from '../../common/time'
 import { mode2permission, permission2mode } from '../../common/mode2permission'
 import FileIcon from './file-icon'
-import { filesize } from 'filesize'
+import { formatFileSize } from './file-size'
 import { refsStatic } from '../common/ref'
 import LazyBoundary from '../common/lazy-boundary'
 import './file-compare-modal.styl'
@@ -64,8 +64,8 @@ export default class FileCompareModal extends React.PureComponent {
       port,
       username
     } = tab
-    const fp1 = resolve(file1.path, file1.name)
-    const fp2 = resolve(file2.path, file2.name)
+    const fp1 = fileEntryPath(file1)
+    const fp2 = fileEntryPath(file2)
     const ffp1 = file1.type === 'local'
       ? fp1
       : `${username}@${host}:${port}:${fp1}`
@@ -105,8 +105,8 @@ export default class FileCompareModal extends React.PureComponent {
       ],
       [
         e('size'),
-        file1.isDirectory ? '-' : `${filesize(file1.size || 0)}(${file1.size || 0}byte)`,
-        file2.isDirectory ? '-' : `${filesize(file2.size || 0)}(${file2.size || 0}byte)`
+        file1.isDirectory ? '-' : formatFileSize(file1.size, window.store.config.sftpFileSizeUnit, true),
+        file2.isDirectory ? '-' : formatFileSize(file2.size, window.store.config.sftpFileSizeUnit, true)
       ],
       [e('mode'), permission1, permission2],
       [e('fullPath'), ffp1, ffp2],

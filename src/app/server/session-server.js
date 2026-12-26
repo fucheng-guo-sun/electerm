@@ -21,13 +21,14 @@ const {
   setTerminalLogPath,
   startTerminalLogFile
 } = require('./session-api')
-const { supportsLocalCwd, watchLocalCwd } = require('./local-cwd')
+const { supportsLocalCwd, watchLocalCwd, replyStartupLocalCwd } = require('./local-cwd')
 const { normalizeExitStatus } = require('../common/exit-status')
 const wsDec = require('./ws-dec')
 const { zmodemManager } = require('./zmodem')
 const { trzszManager } = require('./trzsz')
 const { xmodemManager } = require('./xmodem')
 const { sessionWorkerParent } = require('./session-worker-parent')
+const { waitForFileLaunches } = require('./open-remote-file')
 const { TerminalPortSocket } = require('./terminal-port-socket')
 const { SessionPortSocket } = require('./session-port-socket')
 const { postPortFrame } = require('./session-port-frame')
@@ -204,10 +205,7 @@ if (type === 'rdp') {
     let lastFlushTime = 0
     const flushIntervalMs = 10
 
-    const sendOutput = chunk => {
-      ws.send(chunk)
-      ws.trackOutput?.(chunk.length)
-    }
+    const sendOutput = chunk => ws.sendOutput ? ws.sendOutput(chunk) : ws.send(chunk)
 
     const flushBufferedData = () => {
       if (!dataBuffer.length) {
@@ -552,7 +550,12 @@ if (type === 'rdp') {
       term.on('close', onClose)
     }
 
-    ws.on('message', function (msg) {
+    ws.on('input-boundary', () => {
+      clearTimeout(sendTimeout)
+      flushBufferedData()
+    })
+
+    ws.on('message', function (msg, interrupt) {
       try {
         // Check if message is a zmodem or trzsz control message (JSON)
         if (typeof msg === 'string') {
@@ -580,6 +583,10 @@ if (type === 'rdp') {
                 term.serialEvent(parsed, ws)
                   .catch(err => log.error('serial-event', err))
               }
+              return
+            }
+            if (parsed.action === 'get-local-cwd') {
+              replyStartupLocalCwd(term, ws, parsed).catch(err => log.error(err))
               return
             }
             if (parsed.action === 'follow-local-cwd') {
@@ -615,8 +622,11 @@ if (type === 'rdp') {
         }
         // Let an active zmodem session observe Ctrl-C (transfer abort);
         // the keystroke itself is still written through untouched.
+        const skipBacklog = interrupt && msg === '\x03' && shell &&
+          !zmodemManager.isActive(pid) && !trzszManager.isActive(pid) && !xmodemManager.isActive(pid)
         zmodemManager.handleUserInput(pid, msg)
         term.write(msg)
+        if (skipBacklog) ws.readInterruptedOutput()
       } catch (ex) {
         log.error(ex)
       }
@@ -776,9 +786,11 @@ if (process.parentPort) {
       socket.attach(port)
       return
     }
-    if ((pid === electermSessionId || shell) && !cleanupCalled) {
+    // A shell can outlive its SSH session while waiting to deliver final frames.
+    const term = terminals(pid)
+    const disconnected = type === 'ssh' && route === 'sftp' && !term
+    if (!disconnected && (pid === electermSessionId || shell) && !cleanupCalled) {
       const open = portRoutes.get(route)
-      const term = terminals(pid)
       const graphics = route === 'rdp' || route === 'vnc' || route === 'spice'
       // A VNC or RDP client's close tears down its upstream and this worker.
       // Reconnect starts a new handshake in a fresh worker. SPICE opens
@@ -807,7 +819,8 @@ if (process.parentPort) {
         return
       }
     }
-    postPortFrame(port, { type: 'close', code: 1008, reason: 'Session channel unavailable' })
+    const reason = disconnected ? 'SSH session disconnected' : 'Session channel unavailable'
+    postPortFrame(port, { type: 'close', code: 1008, reason })
     port.close()
   })
 }
@@ -965,8 +978,13 @@ async function main () {
 main()
 
 let cleanupCalled = false
+async function exitWorker () {
+  await waitForFileLaunches()
+  process.exit(0)
+}
+
 function exitSoon () {
-  setTimeout(() => process.exit(0), 2000)
+  setTimeout(exitWorker, 2000)
 }
 
 function cleanup (retainFinalFrames = false) {
@@ -1000,7 +1018,7 @@ function stopWorker () {
   cleanup()
   // A tab release or backend kill can deliver SIGTERM before the host's
   // stop-session broadcast. Both end ownership of the desktop worker.
-  if (process.parentPort) process.exit(0)
+  if (process.parentPort) exitWorker()
 }
 
 // A Node worker receives disconnect when its parent's IPC channel disappears.

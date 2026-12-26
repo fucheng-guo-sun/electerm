@@ -18,13 +18,17 @@ import { ZmodemClient } from '../zmodem-client.js'
 import { TrzszClient } from '../trzsz-client.js'
 import { XmodemClient } from '../xmodem-client.js'
 import { loadAttachAddon, loadWebLinksAddon } from '../xterm-loader.js'
+import { isTerminalReport } from '../attach-addon-custom.js'
 import { openTerminalSocket, releaseSession } from '../terminal-transport.js'
+import { focusTerminalUnlessSearching } from '../terminal-render-recovery.mjs'
 import { KeywordHighlighterAddon } from '../highlight-addon.js'
 import {
   createTerminalReloadState,
   getAlternateBufferSnapshot,
   shouldCaptureTerminalReloadState
 } from '../ssh-reload-state.js'
+import { getStartupDirectory } from '../startup-directory.js'
+import { captureBroadcastTargets, broadcastToTargets } from '../startup-broadcast.js'
 import {
   needsInteractiveInput,
   clearNeedsInteractiveInput
@@ -33,6 +37,18 @@ import { decideSessionEnd } from '../session-end.js'
 import { openBookmarkSession } from '../../../common/bookmark-password.js'
 import getSourceBookmark from '../../../common/get-source-bookmark.js'
 import { serialEncoding } from '../../bookmark-form/common/encodes.js'
+
+function isPassiveMouseMotion (data) {
+  // Motion without buttons is 35 plus Shift, Alt or Ctrl. The default
+  // binary encoding adds 32 to each byte, SGR sends decimal parameters.
+  if (data instanceof Uint8Array) {
+    return data.length === 6 && data[0] === 27 && data[1] === 91 && data[2] === 77 &&
+      ((data[3] - 32) & ~28) === 35
+  }
+  if (typeof data !== 'string' || !data.startsWith('\x1b[<')) return false
+  const match = /^(\d+);\d+;\d+M$/.exec(data.slice(3))
+  return match && (Number(match[1]) & ~28) === 35
+}
 
 // Expands \n \t \r \\ and \xHH hex byte escapes, used to let users type
 // control bytes (e.g. \x01 = Ctrl+A) in the serial "closeSequence" field.
@@ -95,9 +111,6 @@ export const socketMixin = {
     })
     const { cols, rows } = term
     const { config } = this.props
-    const {
-      keywords = []
-    } = config
     const { logName } = this.props
     const tab = window.store.applyProfileToTabs(deepCopy(this.props.tab || {}))
     const {
@@ -177,12 +190,19 @@ export const socketMixin = {
       opts.encode = serialEncoding(this.props.tab.encode)
     }
     if (isLocalType) {
-      // The local pty is spawned in this directory (server/session-local.js),
-      // so the bookmark value - and, when the bookmark has none, the global
-      // "start directory: local" setting - has to reach the server (#4737).
-      opts.startDirectoryLocal = tab.startDirectoryLocal ||
-        config.startDirectoryLocal ||
-        ''
+      // The local pty is spawned in this directory (server/session-local.js).
+      // A restored session resumes its saved cwd here instead of starting in
+      // the bookmark directory and waiting for the startup queue to type a
+      // `cd` after shell integration is ready. The server still validates the
+      // path and falls back to the home directory, so a stale saved directory
+      // cannot break the spawn.
+      opts.startDirectoryLocal = getStartupDirectory({
+        tab,
+        config,
+        local: true,
+        restorable: this.isShellTerminal(),
+        initFolder: window.initFolder
+      })
     }
     const liveTab = window.store.tabs.find(t => t.id === id)
     const source = sharedSshRequests.get(liveTab)
@@ -242,7 +262,11 @@ export const socketMixin = {
       return
     }
     this.supportsLocalCwd = r.supportsLocalCwd === true
+    // Older servers support background cwd following but not the one-shot
+    // startup query. Never send an unknown control frame into their PTY.
+    this.supportsStartupCwd = r.supportsStartupCwd === true
     this.port = r.port
+    this.sessionEndpoint = r
     this.sshShareToken = r.shareToken
     if (!source) connectedToProvider(tab, this.credentials)
     refs.get('sftp-' + id)?.initData(id, r.port, r)
@@ -261,9 +285,11 @@ export const socketMixin = {
     // Only SSH shells get a shareToken, and only desktop ports pace output.
     const flowControlled = desktop && !!r.shareToken
     term.displayRaw = displayRaw
-    term.loadAddon(
-      new KeywordHighlighterAddon(keywords, () => this.props.config.disableKeywordHighlight, flowControlled)
+    // The user may have edited the rules while the connection was opening.
+    this.keywordAddon = new KeywordHighlighterAddon(
+      this.props.config.keywords, () => this.props.config.disableKeywordHighlight, flowControlled
     )
+    term.loadAddon(this.keywordAddon)
     const socket = openSocket(r)
     socket.onclose = this.oncloseSocket
     socket.onerror = this.onerrorSocket
@@ -291,7 +317,9 @@ export const socketMixin = {
           // First focus follows the React commit that enables xterm input.
           this.setState({ loading: false }, () => {
             // A settings field may have taken focus while the connection opened.
-            if (!window.store.showModal && this.isActiveTerminal() && socket.readyState === WebSocket.OPEN) term.focus()
+            if (!window.store.showModal && this.isActiveTerminal() && socket.readyState === WebSocket.OPEN) {
+              focusTerminalUnlessSearching(term)
+            }
           })
         }
       } catch (e) {
@@ -356,10 +384,20 @@ export const socketMixin = {
     // input enabled. Preserve the transport's own sender for that path.
     this.sendControl = originalSend.bind(this.socket)
     this.socket.send = (data) => {
-      // Call original send first
-      if (originalSend.call(this.socket, data) === false) return
+      // Only defer the local PTY write. Broadcast to the targets selected
+      // at keydown, exactly once, even if focus changes before the prompt.
+      if (!this.attachAddon?.holdInterruptInput?.(data, this.sendControl) &&
+          originalSend.call(this.socket, data) === false) return
 
-      // Broadcast to other terminals
+      // Keyboard input, quick commands and broadcast writes can all change
+      // the line while SFTP is busy. Focus and cursor reports do not.
+      if (this.invalidateImagePaste && data.length !== 0 && !isTerminalReport(data) && !isPassiveMouseMotion(data)) {
+        this.invalidateImagePaste()
+      }
+
+      // Query replies belong only to the terminal parsing the query. Outside
+      // a write, a modified F3 can have the same bytes as a cursor report.
+      if (this.attachAddon?._pendingWrite && isTerminalReport(data)) return
       this.broadcastSocketData(data)
     }
   },
@@ -422,20 +460,12 @@ export const socketMixin = {
     )
   },
 
-  broadcastSocketData (data) {
-    if (this.sendingBatchInput || !this.isActiveTerminal() || !this.props.broadcastInput) {
-      return
-    }
+  getBroadcastTargets () {
+    return captureBroadcastTargets(this, window.refs)
+  },
 
-    window.refs.forEach((termRef, refId) => {
-      if (
-        refId !== this.id &&
-        refId.startsWith('term-') &&
-        this.canReceiveBroadcast(termRef)
-      ) {
-        termRef.socket.send(data)
-      }
-    })
+  broadcastSocketData (data, targets = this.getBroadcastTargets()) {
+    broadcastToTargets(data, targets)
   },
 
   onerrorSocket (err) {

@@ -109,6 +109,7 @@ function getFishInlineIntegration () {
  * Uses PS1 injection as sh/ash lack PROMPT_COMMAND or advanced traps.
  */
 function getShInlineIntegration () {
+  const marker = '\'$(printf "\\033]633;P;Cwd=%s\\a\\033]633;A\\a" "$PWD")\''
   return [
     // Guard on the PS1 marker, not the exported variable: a child shell may
     // inherit ELECTERM_SHELL_INTEGRATION=1 with a PS1 that was reset (su,
@@ -129,7 +130,18 @@ function getShInlineIntegration () {
     // inherits the marker-bearing PS1, the guard above sees it and skips the
     // reinstall. printf is an ash builtin so this is cheaper than the old
     // function + sed pair.
-    'then PS1=\'$(printf "\\033]633;P;Cwd=%s\\a\\033]633;A\\a" "$PWD")\'"${PS1:-# }"',
+    //
+    // A line editor counts the marker as visible text unless it stands between
+    // \[ and \]. BusyBox then wraps long commands too early, and redraws a
+    // line on the wrong row once the marker fills one. Keep the escape
+    // check for plain prompts, but dash and ksh can also have backslashes
+    // in PS1 (printf colors, literal dollars) and would print the brackets.
+    // OpenWrt may omit BB_ASH_VERSION. Resolve the shell name once, stripping
+    // the login prefix, and check for a link to its BusyBox executable.
+    'then if case "$PS1" in *\\\\*) [ -n "${BB_ASH_VERSION-}${BASH_VERSION-}" ] || [ "$(command -v -- "${0#-}")" -ef /bin/busybox ];; *) false;; esac',
+    `then PS1='\\['${marker}'\\]'"$PS1"`,
+    `else PS1=${marker}"\${PS1:-# }"`,
+    'fi',
     'export ELECTERM_SHELL_INTEGRATION=1',
     'fi'
   ].join('; ')
@@ -172,11 +184,39 @@ export function detectShellType (shellStr) {
  * @returns {string} 'bash' | 'zsh' | 'fish' | 'sh' | ''
  */
 export function parseRemoteShell (output) {
-  const shell = String(output || '').trim().toLowerCase()
-  if (!shell.startsWith('/')) {
+  if (typeof output !== 'string') {
     return ''
   }
-  return detectShellType(shell)
+  const raw = output.trim()
+  // Only one absolute executable path is a valid answer. Any whitespace,
+  // extra output or control byte is a banner/error, not a shell path.
+  if (!raw.startsWith('/') || /[\s\p{Cc}]/u.test(raw)) {
+    return ''
+  }
+  const base = raw.split('/').pop().toLowerCase()
+  const supported = new Set([
+    'bash', 'zsh', 'fish', 'sh', 'dash', 'ash', 'ksh', 'mksh',
+    'powershell', 'pwsh'
+  ])
+  if (!supported.has(base)) {
+    return ''
+  }
+  const shell = detectShellType(raw)
+  return shellIntegrationTypes.has(shell) ? shell : ''
+}
+
+/**
+ * A shell is confirmed only by a successful exec probe: exit 0, no stderr,
+ * no timeout, and exactly one supported shell path. A rejected channel or
+ * CLI error stays unknown; guessing `sh` is what injected a script into a
+ * network device.
+ */
+export function parseRemoteShellProbe (result) {
+  if (!result || result.timedOut || result.exitCode !== 0 ||
+      String(result.stderr || '').trim()) {
+    return ''
+  }
+  return parseRemoteShell(result.stdout)
 }
 
 /**

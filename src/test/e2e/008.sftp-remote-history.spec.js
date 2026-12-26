@@ -1,12 +1,350 @@
 const { test, expect, _electron: electron } = require('@playwright/test')
 const { Server, utils } = require('@electerm/ssh2')
 const { once } = require('node:events')
-const { mkdtempSync, mkdirSync, symlinkSync, writeFileSync } = require('node:fs')
+const { existsSync, mkdtempSync, mkdirSync, symlinkSync, writeFileSync } = require('node:fs')
 const { rm } = require('node:fs/promises')
 const { tmpdir } = require('node:os')
 const { join } = require('node:path')
 const { isolatedAppOptions } = require('./common/isolated-app-options')
-const { attachSftp } = require('../integration/lib/ssh-test-server')
+const {
+  attachSftp, startTestSshServer, stopTestSshServer, ensureKnownHostsEntry, TEST_USERNAME, TEST_PASSWORD
+} = require('../integration/lib/ssh-test-server')
+
+test('synchronized browsing opens matching folders together and preserves both panes on failure', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'sftp-browsing-'))
+  const options = isolatedAppOptions(root)
+  const local = join(root, 'local')
+  const remote = join(root, 'remote')
+  for (const base of [local, remote]) mkdirSync(join(base, 'shared', 'nested'), { recursive: true })
+  mkdirSync(join(local, 'local-only'))
+  mkdirSync(join(remote, 'remote-only'))
+  mkdirSync(join(local, 'collision'))
+  writeFileSync(join(remote, 'collision'), '')
+  for (const base of [local, remote]) mkdirSync(join(base, 'paged'))
+  for (let i = 0; i < 170; i++) writeFileSync(join(remote, 'paged', String(i)), '')
+  const server = await startTestSshServer({ port: 0, rootDir: remote })
+  let app
+  try {
+    const port = server.address().port
+    ensureKnownHostsEntry(port, undefined, options.env.HOME)
+    app = await electron.launch(options)
+    const page = await app.firstWindow()
+    await page.waitForFunction(() => window.store?.configLoaded)
+    await page.evaluate(tab => window.store.addTab(tab), {
+      type: 'ssh',
+      host: '127.0.0.1',
+      port,
+      username: TEST_USERNAME,
+      password: TEST_PASSWORD,
+      enableSftp: true,
+      enableSsh: false,
+      startDirectory: '/',
+      startDirectoryLocal: local
+    })
+    const left = page.locator('.session-current .sftp-local-section')
+    const right = page.locator('.session-current .sftp-remote-section')
+    const toggle = left.getByRole('button', { name: 'Synchronized browsing' })
+    const open = (pane, name) => pane.locator('.real-file-item[title="' + name + '"]').dblclick()
+    const paths = async (l, r) => {
+      await expect(left.locator('.sftp-title input')).toHaveValue(l)
+      await expect(right.locator('.sftp-title input')).toHaveValue(r)
+    }
+    // A fallback LIST can succeed for a file, even when a previously
+    // visited parent has since been replaced with one.
+    const expectFileCollision = async name => {
+      await page.evaluate(async name => {
+        const panel = window.refs.get('sftp-' + window.store.activeTabId)
+        const { canPage, sftp } = panel
+        const { list, stat } = sftp
+        panel.canPage = false
+        sftp.list = async () => [{ name: 'collision', type: '-' }]
+        if (!name) sftp.stat = () => stat('/collision')
+        try {
+          await panel.browseDirectory('local', name)
+        } finally {
+          Object.assign(sftp, { list, stat })
+          panel.canPage = canPage
+        }
+      }, name)
+      const warning = page.locator('.notification.warning').filter({ hasText: 'Not a directory' })
+      await expect(warning).toBeVisible()
+      await warning.locator('.notification-close').click()
+    }
+    await paths(local, '/')
+    await expect(toggle).toHaveAttribute('aria-pressed', 'false')
+    await expect(toggle.locator('.anticon-disconnect')).toBeVisible()
+    const [button, localBar, remoteBar] = await Promise.all([
+      toggle.boundingBox(), left.locator('.sftp-title').boundingBox(), right.locator('.sftp-title').boundingBox()
+    ])
+    const divider = (localBar.x + localBar.width + remoteBar.x) / 2
+    expect(Math.abs(button.x + button.width / 2 - divider)).toBeLessThan(1)
+    for (const bar of [localBar, remoteBar]) {
+      expect(button.y + button.height / 2).toBeLessThan(bar.y)
+      expect(button.y + button.height).toBeGreaterThan(bar.y)
+    }
+    await expect(toggle).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+    // Keyboard activation must not filter the folder or open the selected row.
+    await left.locator('.real-file-item[title="shared"]').click()
+    await toggle.press('Space')
+    await expect(toggle).toHaveAttribute('aria-pressed', 'true')
+    await expect(left.locator('.sftp-keyword-bar')).toHaveCount(0)
+    await toggle.press('Enter')
+    await expect(toggle).toHaveAttribute('aria-pressed', 'false')
+    await paths(local, '/')
+    await toggle.click()
+    await expect(toggle).toHaveAttribute('aria-pressed', 'true')
+    await expect(toggle.locator('.anticon-link')).toBeVisible()
+    await expect(toggle).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+    await open(left, 'shared')
+    await paths(join(local, 'shared'), '/shared')
+    await open(right, 'nested')
+    await paths(join(local, 'shared', 'nested'), '/shared/nested')
+    await right.locator('.virtual-file-unit').dblclick()
+    await expect(page.locator('.notification.warning')).toHaveCount(0)
+    await expectFileCollision()
+    await paths(join(local, 'shared', 'nested'), '/shared/nested')
+    await left.locator('.parent-file-item').dblclick()
+    await paths(join(local, 'shared'), '/shared')
+    await right.locator('.anticon-arrow-up').click()
+    await paths(local, '/')
+    for (const [pane, name] of [[left, 'local-only'], [right, 'remote-only']]) {
+      await open(pane, name)
+      const warning = page.locator('.notification.warning').filter({ hasText: 'Synchronized browsing' })
+      await expect(warning).toBeVisible()
+      await warning.locator('.notification-close').click()
+      await paths(local, '/')
+    }
+    expect(existsSync(join(remote, 'local-only'))).toBe(false)
+    expect(existsSync(join(local, 'remote-only'))).toBe(false)
+
+    await expectFileCollision('collision')
+    await paths(local, '/')
+
+    // A local refresh can supersede a remote page without another remote read.
+    const discarded = await page.evaluate(async () => {
+      const panel = window.refs.get('sftp-' + window.store.activeTabId)
+      const { sftp } = panel
+      const { listPage, discardDirectory } = sftp
+      let result
+      sftp.listPage = async (...args) => {
+        sftp.listPage = listPage
+        const page = await listPage(...args)
+        await panel.localList()
+        // A delayed removal in the canceled destination must not revive it.
+        await panel.refreshAfterRemoval([{ path: '/paged', name: 'old' }])
+        return page
+      }
+      sftp.discardDirectory = cursor => {
+        result = discardDirectory(cursor)
+        return result
+      }
+      try {
+        await panel.browseDirectory('remote', 'paged')
+        return result
+      } finally {
+        Object.assign(sftp, { listPage, discardDirectory })
+      }
+    })
+    expect(discarded).toBe(true)
+    await paths(local, '/')
+
+    // A removal in the visible folder still needs its deferred refresh.
+    await rm(join(remote, 'collision'))
+    await page.evaluate(async () => {
+      const panel = window.refs.get('sftp-' + window.store.activeTabId)
+      const { sftp } = panel
+      const { listPage } = sftp
+      sftp.listPage = async (...args) => {
+        sftp.listPage = listPage
+        const page = await listPage(...args)
+        panel.refreshAfterRemoval([{ path: '/', name: 'collision' }])
+        await panel.localList()
+        return page
+      }
+      await panel.browseDirectory('remote', 'shared')
+    })
+    await expect(right.locator('.real-file-item[title="collision"]')).toHaveCount(0)
+    await paths(local, '/')
+
+    // A newer, independent navigation must supersede both staged listings.
+    await page.evaluate(async () => {
+      const panel = window.refs.get('sftp-' + window.store.activeTabId)
+      const read = panel.getLocalList
+      let release
+      panel.getLocalList = () => new Promise(resolve => { release = () => resolve([]) })
+      const pending = panel.browseDirectory('remote', 'shared')
+      panel.getLocalList = read
+      await panel.navigate('remote', '/shared')
+      release()
+      await pending
+    })
+    await paths(local, '/shared')
+    await toggle.click()
+    await expect(toggle.locator('.anticon-disconnect')).toBeVisible()
+    await open(right, 'nested')
+    await paths(local, '/shared/nested')
+  } finally {
+    await app?.close()
+    await stopTestSshServer(server)
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+  }
+})
+
+test('SSH opens SFTP on first visible file pane or explicit file request', async () => {
+  test.setTimeout(90000)
+  const root = mkdtempSync(join(tmpdir(), 'sftp-visibility-'))
+  const remote = join(root, 'remote')
+  mkdirSync(remote)
+  writeFileSync(join(remote, 'sentinel'), '')
+  mkdirSync(join(remote, 'current'))
+  writeFileSync(join(remote, 'current', 'followed'), '')
+  let channels = 0
+  let releaseAuth
+  const shells = []
+  const server = new Server({ hostKeys: [utils.generateKeyPairSync('ed25519').private] }, client => {
+    client.on('error', () => {})
+    client.on('authentication', auth => {
+      if (auth.username === 'file-only') releaseAuth = () => auth.accept()
+      else auth.accept()
+    })
+    client.on('ready', () => client.on('session', accept => {
+      const session = accept()
+      session.on('pty', accept => accept?.())
+      session.on('shell', accept => {
+        accept()
+        shells.push(client)
+      })
+      session.on('sftp', accept => {
+        channels++
+        attachSftp(accept(), remote)
+      })
+    }))
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  let app
+  try {
+    app = await electron.launch(isolatedAppOptions(root))
+    const page = await app.firstWindow()
+    await page.waitForFunction(() => window.store?.configLoaded && window.store.activeTabId)
+    const open = (overrides = {}) => page.evaluate(([port, overrides]) => {
+      window.store.setConfig({ autoReconnectTerminal: false })
+      window.store.addTab({
+        type: 'ssh',
+        host: '127.0.0.1',
+        port,
+        username: 'tester',
+        password: 'test',
+        enableSftp: true,
+        startDirectory: '/',
+        sshSftpSplitView: false,
+        ...overrides
+      })
+      return window.store.activeTabId
+    }, [server.address().port, overrides])
+    const ready = id => page.waitForFunction(id => !!window.refs.get('sftp-' + id)?.sessionEndpoint, id)
+    const hasClient = id => page.evaluate(id => {
+      const panel = window.refs.get('sftp-' + id)
+      return !!(panel.connection || panel.sftp)
+    }, id)
+    const select = id => page.evaluate(id => window.store.clickTab(id, window.store.tabs.find(t => t.id === id).batch), id)
+    const edit = (id, change) => page.evaluate(([id, change]) => {
+      window.refs.get('sftp-' + id).props.editTab(id, change)
+    }, [id, change])
+    const file = page.locator('.session-current .sftp-remote-section .real-file-item[title="sentinel"]')
+    const followed = page.locator('.session-current .sftp-remote-section .real-file-item[title="followed"]')
+    const changeDirectory = async id => {
+      await page.evaluate(id => window.refs.get('term-' + id).setCwd('/current'), id)
+      await page.waitForFunction(id => window.refs.get('sftp-' + id).props.cwd === '/current', id)
+    }
+    const first = await open()
+    await page.getByRole('button', { name: 'Trust and Save' }).click()
+    await ready(first)
+    expect(await hasClient(first)).toBe(false)
+    const second = await open()
+    await ready(second)
+    await edit(first, { sshSftpSplitView: true })
+    await page.waitForFunction(id => window.refs.get('sftp-' + id).props.sshSftpSplitView, first)
+    expect(await hasClient(first)).toBe(false)
+    expect(channels).toBe(0)
+    await select(first)
+    await expect(file).toBeVisible()
+    expect(channels).toBe(1)
+    await edit(first, { sshSftpSplitView: false, pane: 'terminal' })
+    await expect(file).toBeHidden()
+    await edit(first, { pane: 'fileManager' })
+    await expect(file).toBeVisible()
+    expect(channels).toBe(1)
+    await select(second)
+    await page.evaluate(tabId => window.store.mcpSftpList({ tabId, remotePath: '/' }), second)
+    await edit(second, { pane: 'fileManager' })
+    await expect(file).toBeVisible()
+    expect(channels).toBe(2)
+
+    await edit(second, { pane: 'terminal' })
+    await expect(file).toBeHidden()
+    shells[1].end()
+    await expect(page.locator('.session-current .terminal-session-stopped')).toBeVisible({ timeout: 15000 })
+    await page.keyboard.press('Enter')
+    await expect.poll(() => shells.length).toBe(3)
+    const reconnected = await page.evaluate(() => window.store.activeTabId)
+    await ready(reconnected)
+    expect(await hasClient(reconnected)).toBe(false)
+    expect(channels).toBe(2)
+    await edit(reconnected, { sshSftpSplitView: true })
+    await expect(file).toBeVisible()
+    expect(channels).toBe(3)
+
+    const split = await open({ sshSftpSplitView: true })
+    await ready(split)
+    await expect(file).toBeVisible()
+    expect(channels).toBe(4)
+
+    // Older bookmarks infer SSH from the host.
+    await page.evaluate(() => window.store.setConfig({ sftpPathFollowSsh: true }))
+    const legacy = await open({ type: undefined })
+    await ready(legacy)
+    await changeDirectory(legacy)
+    expect(await hasClient(legacy)).toBe(false)
+    await edit(legacy, { pane: 'fileManager' })
+    await expect(followed).toBeVisible()
+    expect(channels).toBe(5)
+
+    // A file-only session needs its file channel even if authentication
+    // finishes in the background. There is no shell to keep it attached.
+    const files = await open({ username: 'file-only', enableSsh: false })
+    await expect.poll(() => !!releaseAuth).toBe(true)
+    await select(legacy)
+    await page.waitForFunction(id => !window.refs.get('sftp-' + id).isActive(), files)
+    releaseAuth()
+    await ready(files)
+    await expect.poll(() => channels).toBe(6)
+    await select(files)
+    await expect(file).toBeVisible()
+
+    // Hold both listings so neither can finish before the shell changes cwd.
+    const slow = await open()
+    await ready(slow)
+    await page.evaluate(id => {
+      const panel = window.refs.get('sftp-' + id)
+      const gate = new Promise(resolve => { window.releaseListings = resolve })
+      const { localList, connectRemote } = panel
+      panel.localList = () => gate.then(localList)
+      panel.connectRemote = () => gate.then(connectRemote)
+    }, slow)
+    await edit(slow, { sshSftpSplitView: true })
+    await page.waitForFunction(id => !!window.refs.get('sftp-' + id).requests.remote, slow)
+    await changeDirectory(slow)
+    await page.evaluate(() => window.releaseListings())
+    await expect(followed).toBeVisible()
+    expect(channels).toBe(7)
+  } finally {
+    await app?.close()
+    for (const client of shells) client.end()
+    server.close()
+    await rm(root, { recursive: true, force: true, maxRetries: 5 })
+  }
+})
 
 test('remote history respects the authenticated user, pane selection and late link resolution', async () => {
   test.setTimeout(90000)

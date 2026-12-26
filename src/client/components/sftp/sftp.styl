@@ -16,10 +16,8 @@
   &:nth-child(even)
     .sftp-file-prop
       background var(--main)
-  &:hover
-    .sftp-file-prop
-      background-color var(--primary)
-      color var(--primary-contrast)
+  // A touch can leave :hover on a row the finger passed over.
+  .loaded:not(.is-touch-device) &:hover
   &.selected
     .sftp-file-prop
       background-color var(--primary)
@@ -74,12 +72,15 @@
 .file-props
   margin-left 70px
 
-//list table
+// Two sides of padding must fit inside the 2% minimum column width.
+.sftp-header-item
+.sftp-file-prop
+  padding 0 unquote('min(5px, 1%)')
+
 .sftp-file-prop
   flex 0 0 auto
   height 32px
   line-height 30px
-  padding 0 5px
   background var(--main)
   overflow hidden
   white-space nowrap
@@ -97,15 +98,20 @@
   z-index 3
 
 .sftp-header-item
+  flex none
+  min-width 0
   height 28px
   line-height 25px
-  padding 0 5px
   background var(--main)
   overflow hidden
   white-space nowrap
   text-overflow ellipsis
 
+.sftp-header-handle
+  margin 0 -2px
+
 .sftp-file-table-header
+  display flex
   height 30px
 .sftp-table
   z-index 2
@@ -114,6 +120,8 @@
       width 12px
 .sftp-item
   &.sftp-dragover
+    outline 2px solid var(--primary)
+    outline-offset -2px
     .sftp-file-prop
       background var(--primary) !important
       color var(--text) !important
@@ -141,11 +149,52 @@
 .sftp-panel
   background var(--main)
 
+.sftp-panel-title .sftp-synchronized-browsing
+  // Center over the 10px gutter, 4px above the input borders.
+  position absolute
+  right -5px
+  bottom -1px
+  transform translate(50%, 50%)
+  z-index 4
+  display grid
+  place-items center
+  width 26px
+  height 18px
+  padding 0
+  border 0
+  border-radius 4px
+  background var(--main-lighter)
+  color var(--text)
+  font-size 12px
+  cursor pointer
+  // Keep the original click target around the smaller icon.
+  &::before
+    content ''
+    position absolute
+    inset -3px
+  &[aria-pressed='true']
+    background var(--primary)
+    color var(--primary-contrast)
+  &:hover:not(:disabled)
+    filter brightness(1.15)
+  &:disabled
+    opacity .5
+    cursor default
+
+.sftp-section-scroll
+  overflow-y auto
+  overflow-x hidden
+  // Independently scrolling panes clip anything crossing the divider.
+  .sftp-synchronized-browsing
+    right 0
+    transform none
+
 .file-list
   ::-webkit-scrollbar-thumb
     background-color var(--primary) !important
 
 .sftp-keyword-bar
+  height 36px
   display flex
   align-items center
   justify-content space-between
@@ -158,6 +207,10 @@
   .sftp-keyword-bar-text
     flex 1
     min-width 0
+    color inherit
+    font inherit
+    background transparent
+    border 0
   .sftp-keyword-bar-close:hover
     color var(--error)
 

@@ -4,7 +4,7 @@ const path = require('path')
 const { randomUUID } = require('node:crypto')
 const log = require('../common/log')
 const { getFreePort } = require('../lib/free-port')
-const { sessionType } = require('./session')
+const { sessionType, supportsLocalShellIntegration } = require('./session')
 const { createDesktopSessionProxy } = require('./desktop-session-proxy')
 const authorization = require('./desktop-authorization')
 // Only the desktop backend whose parent supervises utility processes sets this.
@@ -24,10 +24,10 @@ authorization.on('revoke', documentId => {
   }
 })
 
-// Track the last port assigned
-let lastPort = 30975
 const MIN_PORT = 30975
 const MAX_PORT = 65534
+// Start native WebSocket sessions in the same worker range as the test app.
+let lastPort = (process.env.NODE_TEST && Number(process.env.E2E_SERVER_PORT)) || MIN_PORT
 // how many ports to walk from the last one before getFreePort starts probing
 // at random
 const PORT_TRIES = 500
@@ -366,7 +366,11 @@ exports.terminal = async function (initOptions, ws, uid, sshPageOwner) {
   const session = desktop ? { pid, attachToken: child.attachToken } : { pid, port }
   if (created?.acceptedPasswordPrompt) session.acceptedPasswordPrompt = created.acceptedPasswordPrompt
   if (shareToken) session.shareToken = shareToken
-  if (type === 'local' && supportsLocalCwd) session.supportsLocalCwd = true
+  if (type === 'local' && supportsLocalCwd) {
+    session.supportsLocalCwd = true
+    session.supportsStartupCwd = true
+  }
+  if (type === 'local' && !supportsLocalShellIntegration()) session.supportsShellIntegration = false
   return session
 }
 

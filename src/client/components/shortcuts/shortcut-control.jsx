@@ -4,13 +4,12 @@
  */
 
 import React from 'react'
+import { autoRun } from 'manate'
 import { shortcutExtend } from './shortcut-handler.js'
+import { TabSwitcher } from './tab-switcher.js'
 import { getKeyCombo } from './terminal-key-combo.js'
-import { throttle } from 'lodash-es'
-import {
-  splitConfig,
-  typeMap
-} from '../../common/constants'
+import { debounce, throttle } from 'lodash-es'
+import { splitConfig } from '../../common/constants'
 import { refs, refsStatic } from '../common/ref'
 import keyControlPressed from '../../common/key-control-pressed'
 import keyPressed from '../../common/key-pressed'
@@ -24,8 +23,32 @@ function isInputActive () {
   )
 }
 
+// Keep both existing sequential delays together so switching modes can
+// cancel pending steps before they interrupt a live MRU cycle.
+function sequentialShortcut (direction) {
+  const select = debounce(() => window.store.clickBioTab(direction), 100)
+  const step = throttle(select, 500)
+  return {
+    step,
+    cancel () {
+      step.cancel()
+      select.cancel()
+    }
+  }
+}
+
 class ShortcutControl extends React.PureComponent {
+  tabSwitcher = new TabSwitcher()
+
   componentDidMount () {
+    this.tabWatch = autoRun(() => {
+      if (window.store._config.tabSwitchingOrder === 'mru') this.cancelSequentialTabs()
+      this.tabSwitcher.sync(window.store)
+    })
+    this.tabWatch.start()
+    window.addEventListener('blur', this.finishTabSwitch)
+    document.addEventListener('focusin', this.onFocusIn, true)
+    document.addEventListener('keyup', this.onKeyUp, true)
     document.addEventListener('keydown', this.onEvent, true)
     document.addEventListener('mousedown', this.onMouseDown)
     document.addEventListener('wheel', this.onTerminalWheel, { capture: true, passive: false })
@@ -33,13 +56,33 @@ class ShortcutControl extends React.PureComponent {
   }
 
   componentWillUnmount () {
+    this.tabWatch.stop()
+    this.cancelSequentialTabs()
+    window.removeEventListener('blur', this.finishTabSwitch)
+    document.removeEventListener('focusin', this.onFocusIn, true)
+    document.removeEventListener('keyup', this.onKeyUp, true)
     document.removeEventListener('keydown', this.onEvent, true)
     document.removeEventListener('mousedown', this.onMouseDown)
     document.removeEventListener('wheel', this.onTerminalWheel, true)
     document.removeEventListener('wheel', this.onWheel)
   }
 
-  onMouseDown = e => this.handleKeyboardEvent(e)
+  finishTabSwitch = () => this.tabSwitcher.finish()
+
+  onFocusIn = e => {
+    if (!this.tabSwitcher.cycle) return
+    // A live preview can focus the newly visible terminal. Moving focus
+    // within that session or into another part of the UI ends traversal.
+    const session = e.target.closest('.session-current')
+    if (!session || session.contains(e.relatedTarget)) this.finishTabSwitch()
+  }
+
+  onKeyUp = e => this.tabSwitcher.keyUp(e)
+
+  onMouseDown = e => {
+    this.finishTabSwitch()
+    this.handleKeyboardEvent(e)
+  }
 
   onTerminalWheel = e => {
     if (!getKeyCombo(e)) return
@@ -60,6 +103,9 @@ class ShortcutControl extends React.PureComponent {
 
   onEvent = (e) => {
     if (e.isComposing || e.getModifierState?.('AltGraph')) return
+    // This capture listener runs before the dialog can stop propagation.
+    // In split view a focused dialog button would also trigger SFTP actions.
+    if (e.target.closest?.('dialog.custom-modal-wrap')) return
     this.handleKeyboardEvent(e)
     if (!e.cancelBubble) this.handleSftpKeyboardEvent(e)
   }
@@ -75,18 +121,15 @@ class ShortcutControl extends React.PureComponent {
   // SFTP shortcuts handler
   handleSftpKeyboardEvent = (e) => {
     const activeSftp = this.getActiveSftp()
-    if (!activeSftp || activeSftp.onDelete || isInputActive() || e.target.closest?.('.sftp-title button, .sftp-expand-all')) {
+    if (!activeSftp || activeSftp.onDelete || isInputActive() ||
+      e.target.closest?.('.drag-handle, .sftp-title button, .sftp-panel-title button, .transfer-footer, .transfer-list-card')) {
       return
     }
-
-    const lastClickedFile = activeSftp.state.lastClickedFile || {
-      type: typeMap.local
-    }
-    const { type } = lastClickedFile
 
     if (activeSftp.handleTypeToFilter(e)) {
       return
     }
+    const type = activeSftp.getShortcutTarget()
     if (activeSftp.movingSelection && (
       keyPressed(e, 'delete') || keyPressed(e, 'enter') ||
       (keyControlPressed(e) && (keyPressed(e, 'keyC') || keyPressed(e, 'keyX')))
@@ -99,9 +142,11 @@ class ShortcutControl extends React.PureComponent {
       e.stopPropagation()
       activeSftp.selectAll(type, e)
     } else if (keyPressed(e, 'arrowdown')) {
+      e.preventDefault()
       e.stopPropagation()
       activeSftp.selectNext(type)
     } else if (keyPressed(e, 'arrowup')) {
+      e.preventDefault()
       e.stopPropagation()
       activeSftp.selectPrev(type)
     } else if (keyPressed(e, 'delete') && !activeSftp.state.onEditFile) {
@@ -125,8 +170,17 @@ class ShortcutControl extends React.PureComponent {
     }
   }
 
-  searchShortcut = throttle((e) => {
+  searchShortcut = e => {
     e.stopPropagation()
+    this.finishTabSwitch()
+    if (window.store.inActiveFileManager) {
+      this.getActiveSftp()?.focusFilter()
+      return
+    }
+    this.toggleTerminalSearch()
+  }
+
+  toggleTerminalSearch = throttle(() => {
     refsStatic.get('term-search')?.toggleSearch()
   }, 500)
 
@@ -179,15 +233,27 @@ class ShortcutControl extends React.PureComponent {
     window.store.stopQuickCommand()
   }, 500)
 
-  prevTabShortcut = throttle((e) => {
-    e.stopPropagation()
-    window.store.clickPrevTab()
-  }, 500)
+  prevTabShortcut = e => this.switchTab(-1, e)
+  nextTabShortcut = e => this.switchTab(1, e)
 
-  nextTabShortcut = throttle((e) => {
-    e.stopPropagation()
-    window.store.clickNextTab()
-  }, 500)
+  prevSequentialTab = sequentialShortcut(-1)
+  nextSequentialTab = sequentialShortcut(1)
+
+  cancelSequentialTabs () {
+    this.prevSequentialTab.cancel()
+    this.nextSequentialTab.cancel()
+  }
+
+  switchTab = (direction, e) => {
+    const { store } = window
+    if (store._config.tabSwitchingOrder === 'mru') {
+      this.tabSwitcher.step(store, direction, e)
+    } else if (direction === 1) {
+      this.nextSequentialTab.step()
+    } else {
+      this.prevSequentialTab.step()
+    }
+  }
 
   switchToTabShortcut = e => {
     const { store } = window
