@@ -6,15 +6,15 @@ import { Radio, Button } from 'antd'
 import {
   settingMap,
   connectionMap,
-  newBookmarkIdPrefix
+  isNewBookmarkId
 } from '../../common/constants'
 import createTitle, { createTitleWithTag } from '../../common/create-title'
-import { LoadingOutlined, BookOutlined, RobotOutlined } from '@ant-design/icons'
+import { BookOutlined, RobotOutlined } from '@ant-design/icons'
 import sessionConfig from './config/session-config'
 import renderForm from './render-form'
 import AIBookmarkForm from './ai-bookmark-form'
 import CopyBookmark from './copy-bookmark'
-import { sshFormValues } from '../../common/ssh-auth-fields.js'
+import { bookmarkFormValues } from './common/init-values.js'
 import { isAIDisabled } from '../../common/ai-feature'
 import './bookmark-form.styl'
 
@@ -27,22 +27,13 @@ export default class BookmarkIndex2 extends PureComponent {
     if (typeof initType !== 'string' || !Object.hasOwn(sessionConfig, initType)) {
       initType = connectionMap.ssh
     }
-    const v = this.getInitAiModeState()
     this.state = {
-      ready: v,
       bookmarkType: initType,
-      aiMode: v
+      aiMode: this.getInitAiModeState()
     }
   }
 
-  componentDidMount () {
-    this.timer = setTimeout(() => {
-      this.setState({ ready: true })
-    }, 75)
-  }
-
   componentWillUnmount () {
-    clearTimeout(this.timer)
     clearTimeout(this.timer1)
   }
 
@@ -75,9 +66,7 @@ export default class BookmarkIndex2 extends PureComponent {
     const { formData } = this.props
     if (!this.form) return { ...formData }
     const values = this.form.getFieldsValue()
-    return this.state.bookmarkType === connectionMap.ssh
-      ? sshFormValues(this.form, values, formData)
-      : { ...formData, ...values }
+    return bookmarkFormValues(sessionConfig[this.state.bookmarkType], this.form, values, formData)
   }
 
   handleCancelAiMode = () => {
@@ -159,15 +148,8 @@ export default class BookmarkIndex2 extends PureComponent {
     const { id = '' } = formData
     const { type } = this.props
     if (type !== settingMap.bookmarks) return null
-    const { ready, bookmarkType } = this.state
-    if (!ready) {
-      return (
-        <div className='pd3 aligncenter'>
-          <LoadingOutlined />
-        </div>
-      )
-    }
-    const isNew = id.startsWith(newBookmarkIdPrefix)
+    const { bookmarkType } = this.state
+    const isNew = isNewBookmarkId(id)
     const keys = Object.keys(sessionConfig)
     return (
       <div className='form-wrap bookmark-form-wrap pd1x'>

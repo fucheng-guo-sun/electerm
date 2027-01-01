@@ -25,6 +25,34 @@ const SUPPORTED_PROTOCOLS = ['ssh', 'telnet', 'vnc', 'rdp', 'spice', 'serial', '
 
 const REMOTE_PASSWORD_MASK = '********'
 
+function parseRemoteServer (address) {
+  // The desktop API reserves "official" for the built-in server.
+  if (typeof address !== 'string' || address === 'official') return null
+  const match = /^([a-z\d.-]{1,253})(?::(\d{1,5}))?$/i.exec(address)
+  if (!match) return null
+  const [, host, raw = '443'] = match
+  const port = Number(raw)
+  if (!port || port > 65535 || host.split('.').some(s => !s || s.length > 63 || /^-|-$/.test(s))) return null
+  // WebSocket URLs interpret shortened or zero-padded IPv4 addresses
+  // differently from the address shown in the invitation.
+  try {
+    const hostname = new URL('wss://' + host).hostname
+    return hostname === host.toLowerCase() ? { host: hostname, port } : null
+  } catch {
+    return null
+  }
+}
+
+// The official service always uses normal PKI. The local test broker uses ws.
+function canPinRemoteServer (host) {
+  return host !== 'remote.electerm.org' && host !== '127.0.0.1'
+}
+
+// Unpadded base64url SHA-256 digest, including canonical trailing bits.
+function isRemoteFingerprint (value) {
+  return typeof value === 'string' && /^[a-zA-Z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(value)
+}
+
 function isRemoteLanAddress (host) {
   return typeof host === 'string' &&
     /^(10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.|127\.)/.test(host) &&
@@ -42,8 +70,8 @@ function isRemoteLanAddress (host) {
  *
  * Deliberately a deny list rather than an allow list: a quick connect string
  * may legitimately carry any session option (encode, term, authType,
- * agentForward, sshTunnels, ...), so an allow list would silently break every
- * field it does not know about.
+ * sshTunnels, ...), so an allow list would silently break every field it does
+ * not know about.
  */
 const OPTS_DENY_LIST = ['type', 'host', ...DANGEROUS_SESSION_FIELDS]
 
@@ -59,6 +87,20 @@ function withoutDenied (obj, denyList = OPTS_DENY_LIST) {
     delete out[key]
   })
   return out
+}
+
+/**
+ * Tunnel types a quick connect string may carry. These listen on this computer
+ * and connect out through the server. The other types (forwardRemoteToLocal and
+ * remoteDynamicForward) listen on the server and connect out from this
+ * computer, so whoever runs the server reaches localhost and the local network.
+ */
+const OPTS_TUNNEL_TYPES = ['forwardLocalToRemote', 'dynamicForward']
+
+function withoutInboundTunnels (tunnels) {
+  return Array.isArray(tunnels)
+    ? tunnels.filter(t => t && OPTS_TUNNEL_TYPES.includes(t.sshTunnel))
+    : []
 }
 
 /**
@@ -122,6 +164,8 @@ const TYPE_DEFAULT_VALUES = {
     stopBits: 1,
     parity: 'none',
     rtscts: false,
+    initialDtr: true,
+    initialRts: true,
     xon: false,
     xoff: false,
     xany: false,
@@ -229,6 +273,20 @@ function parseQuickConnect (str, { defaultAuthType = true } = {}) {
   try {
     // Strip trailing slashes (supports pasted URLs like host/ or ssh://host/)
     const input = trimmed.replace(/\/+$/, '')
+
+    // Internet links carry no password or arbitrary session options.
+    const invite = input.match(/^electerm-remote:\/\/([a-z\d.-]{1,253}:\d{1,5})\/(?:join\/([a-f\d]{32})|host\/([a-f\d]{64}))(?:#sha256=([\w-]+))?$/i)
+    if (invite) {
+      const [, address, invitation, permanent, remoteFingerprint] = invite
+      const server = parseRemoteServer(address)
+      if (!server || (remoteFingerprint && (!isRemoteFingerprint(remoteFingerprint) || !canPinRemoteServer(server.host)))) return null
+      return {
+        type: 'electerm-remote',
+        ...server,
+        remoteRoom: (invitation || permanent).toLowerCase(),
+        ...(remoteFingerprint && { remoteFingerprint })
+      }
+    }
 
     // Detect protocol
     const protocolMatch = input.match(/^(ssh|telnet|vnc|rdp|spice|serial|ftp|https?|electerm|electerm-remote):\/\//i)
@@ -562,6 +620,9 @@ function parseQuickConnect (str, { defaultAuthType = true } = {}) {
         ) {
           Object.assign(opts, withoutDenied(extraOpts))
         }
+        if ('sshTunnels' in opts) {
+          opts.sshTunnels = withoutInboundTunnels(opts.sshTunnels)
+        }
         // a hop entry is spread into a sub-session (server/session-hop.js),
         // so it is its own untrusted surface and needs the same filtering.
         // Only the dangerous fields apply here - unlike the top level, a hop
@@ -593,6 +654,8 @@ function parseQuickConnect (str, { defaultAuthType = true } = {}) {
     }
 
     if (finalProtocol === 'electerm-remote') {
+      delete opts.remoteRoom
+      delete opts.remoteFingerprint
       if (!isRemoteLanAddress(opts.host) || opts.username || (port && !/^\d+$/.test(port)) ||
         connectionString.endsWith(':') || !Number.isInteger(opts.port) || opts.port < 1 || opts.port > 65535) return null
       // Selecting the masked preview instead of using Copy still opens a password prompt.
@@ -627,6 +690,9 @@ module.exports = {
   getDefaultPort,
   getSupportedProtocols,
   isRemoteLanAddress,
+  parseRemoteServer,
+  canPinRemoteServer,
+  isRemoteFingerprint,
   REMOTE_PASSWORD_MASK,
   hasSshIdentity,
   inferSshAuthType,

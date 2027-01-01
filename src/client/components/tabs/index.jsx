@@ -5,6 +5,7 @@
 import { Component } from 'manate/react/class-components'
 import React from 'react'
 import runIdle from '../../common/run-idle'
+import { tabsInDisplayOrder } from '../../common/tab-order'
 import { throttle } from 'lodash-es'
 import SessionList from './session-list'
 import { refs } from '../common/ref'
@@ -13,6 +14,7 @@ import {
   RightOutlined
 } from '@ant-design/icons'
 import Tab from './tab'
+import { clearTabPreview, dragOverStrip } from './tab-strip-drag.js'
 import LayoutMenu from './layout-menu'
 import './tabs.styl'
 import {
@@ -43,6 +45,8 @@ export default class Tabs extends Component {
     refs.add('tab-bar-' + this.props.batch, this)
     this.resizeObserver = new ResizeObserver(this.updateOverflow)
     this.observeTabBar()
+    // A restored layout can already have overflowing tabs on first mount.
+    if (this.props.currentBatchTabId) this.adjustScroll()
   }
 
   componentDidUpdate (prevProps) {
@@ -57,6 +61,7 @@ export default class Tabs extends Component {
   }
 
   componentWillUnmount () {
+    clearTabPreview(this.rowRef.current)
     refs.remove('tab-bar-' + this.props.batch)
     this.resizeObserver.disconnect()
     this.scrollByWheel.cancel()
@@ -115,17 +120,7 @@ export default class Tabs extends Component {
     )
   }
 
-  // desktop tabs bar renders pinned tabs first: stable partition that keeps
-  // the original relative order inside the pinned and unpinned groups.
-  // store.tabs order itself is untouched by pinning.
-  getSortedTabs = () => {
-    const { tabs = [] } = this.props
-    if (this.props.isMobile) return tabs
-    return [
-      ...tabs.filter(t => t.isPinned),
-      ...tabs.filter(t => !t.isPinned)
-    ]
-  }
+  getSortedTabs = () => tabsInDisplayOrder(this.props.tabs || [], this.props.isMobile)
 
   adjustScroll = () => {
     if (this.props.isMobile || !this.domRef.current) {
@@ -258,6 +253,13 @@ export default class Tabs extends Component {
       <div
         className='tabs-inner'
         ref={this.domRef}
+        data-touch-drop-group='tab'
+        onDragOver={e => dragOverStrip(e, this.rowRef.current, this.props.batch)}
+        onDrop={e => dragOverStrip(e, this.rowRef.current, this.props.batch)}
+        onDragLeave={e => {
+          if (!e.currentTarget.contains(e.relatedTarget)) clearTabPreview(this.rowRef.current)
+        }}
+        onDragEnd={() => clearTabPreview(this.rowRef.current)}
       >
         <div
           className='tabs-wrapper relative'
@@ -397,13 +399,14 @@ export default class Tabs extends Component {
 
   renderMobileTabs () {
     const { tabs = [], currentBatchTabId } = this.props
-    const currentTab = tabs.find(t => t.id === currentBatchTabId)
+    const tabIndex = tabs.findIndex(t => t.id === currentBatchTabId)
+    const currentTab = tabs[tabIndex]
     const tabProps = {
       ...this.props,
       tab: currentTab,
       isLast: true,
       addTab: this.handleTabAdd,
-      tabIndex: 0
+      tabIndex
     }
     const currentTabEl = currentTab
       ? <Tab {...tabProps} key={currentTab.id} />

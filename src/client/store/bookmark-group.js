@@ -6,10 +6,33 @@ import {
   defaultBookmarkGroupId,
   settingMap
 } from '../common/constants'
-import { findBookmarkGroupParent } from '../common/bookmark-group-tree.js'
+import { findBookmarkGroupParent, getGroupBookmarkIds } from '../common/bookmark-group-tree.js'
 import { action } from 'manate'
 
 export default Store => {
+  Store.prototype.createDefaultBookmarkGroup = function () {
+    return {
+      id: defaultBookmarkGroupId,
+      title: window.translate(defaultBookmarkGroupId),
+      color: '#0088cc',
+      bookmarkIds: [],
+      bookmarkGroupIds: []
+    }
+  }
+
+  // A partial backup can omit the entire table. Keep the non-deletable
+  // destination available to all editors before publishing a replacement.
+  Store.prototype.prepareBookmarkGroups = function (groups) {
+    if (!groups.some(g => g.id === defaultBookmarkGroupId)) {
+      groups.push(window.store.createDefaultBookmarkGroup())
+    }
+    for (const group of groups) {
+      group.bookmarkIds ??= []
+      group.bookmarkGroupIds ??= []
+    }
+    return groups
+  }
+
   Store.prototype.getBookmarkGroupsTotal = function () {
     return window.store.bookmarkGroups
   }
@@ -28,18 +51,7 @@ export default Store => {
 
   Store.prototype.openAllBookmarkInCategory = function (item, panel) {
     const { store } = window
-    let ids = item.bookmarkIds
-    const gids = item.bookmarkGroupIds || []
-    const bookmarkGroups = store.bookmarkGroups
-    for (const gid of gids) {
-      const g = bookmarkGroups.find(g => g.id === gid)
-      if (g && g.bookmarkIds && g.bookmarkIds.length) {
-        ids = [
-          ...ids,
-          ...g.bookmarkIds
-        ]
-      }
-    }
+    const ids = getGroupBookmarkIds(store.bookmarkGroups, item, [defaultBookmarkGroupId])
     store.openBookmarks(ids, panel)
   }
 
@@ -89,8 +101,8 @@ export default Store => {
       ]
     }
 
-    // Remove the group from bookmarkGroups
-    bookmarkGroups.splice(index, 1)
+    // Unlink the group in the same action as the transfer and deletion.
+    store.delItems([id], settingMap.bookmarkGroups)
 
     // Reset current group if it was deleted
     if (id === store.currentBookmarkGroupId) {

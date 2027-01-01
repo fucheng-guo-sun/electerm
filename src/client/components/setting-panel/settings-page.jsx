@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react'
+import { startTransition, useEffect, useMemo, useRef, useState } from 'react'
 import { Button, ConfigProvider, Empty, Input, InputNumber, Segmented, Select, Switch } from 'antd'
 import { CodeOutlined, SlidersOutlined } from '@ant-design/icons'
 import { isSettingAvailable } from '../../common/setting-options'
@@ -13,8 +13,7 @@ import equal from 'fast-deep-equal'
 import defaultSettings from '../../common/default-setting'
 import { resetAgentPermissions } from '../ai/agent-permission-preferences'
 import message from '../common/message'
-import HelpIcon from '../common/help-icon'
-import { SettingsHeader, SettingsSection } from './settings-layout'
+import { SettingsHeader, SettingsLabel, SettingsSection } from './settings-layout'
 
 const e = window.translate
 
@@ -77,6 +76,12 @@ function SettingsEditor ({ terminal, config, store, validationMessages }) {
   }
   const [query, setQuery] = useState('')
   const [mode, setMode] = useState('form')
+  // Show the top sections first. Build the rest at lower priority, but
+  // always make every section available to search, jump and JSON editing.
+  const [allSections, setAllSections] = useState(false)
+  useEffect(() => {
+    startTransition(() => setAllSections(true))
+  }, [])
   const catalog = useMemo(pageSettings, [config.language, config.theme])
   const fields = {}
   const values = {}
@@ -113,6 +118,7 @@ function SettingsEditor ({ terminal, config, store, validationMessages }) {
   const searchLabel = `${e('search')} · ${e('common')} / ${e('terminal')}`
   const resetLabel = e('resetAllToDefault')
   const showReset = !query.trim() || terms.every(term => resetLabel.toLowerCase().includes(term))
+  const visibleSections = allSections || searching ? sections : sections.slice(0, 2)
 
   function jumpToSection (section) {
     const scroller = header.current.closest('.setting-col-content')
@@ -142,6 +148,7 @@ function SettingsEditor ({ terminal, config, store, validationMessages }) {
           <Select
             aria-label={e('settingsJumpToSection')} placeholder={e('settingsJumpToSection')} value={null}
             onChange={jumpToSection} popupMatchSelectWidth={false}
+            onOpenChange={allSections ? undefined : () => setAllSections(true)}
             options={sections.map(({ title }, i) => ({ value: i, label: title }))}
           />
         )}
@@ -150,17 +157,14 @@ function SettingsEditor ({ terminal, config, store, validationMessages }) {
         ? <SettingsJson fields={fields} values={values} store={store} validationMessages={validationMessages} />
         : (
           <>
-            {sections.map((group, i) => (
+            {visibleSections.map((group, i) => (
               <SettingsSection key={group.title} id={'preferences-section-' + i} title={group.title}>
                 {group.rows.map(row => {
                   const help = row.help || terminalSettingWikiLinks[row.key]
                   return (
                     <div key={row.key} data-setting={row.key} className={'preferences-row' + (row.wide ? ' stacked' : '')}>
                       {!row.selfLabeled && (
-                        <div className='preferences-label'>
-                          <label htmlFor={'setting-' + row.key}>{row.label}</label>
-                          {(help || row.tip) && <HelpIcon link={help} title={row.tip} />}
-                        </div>
+                        <SettingsLabel htmlFor={'setting-' + row.key} label={row.label} help={help} />
                       )}
                       <div className='preferences-control'>
                         {controlFor(row, catalog[row.key], settingValue(config, row.key, catalog[row.key]), v => save({ [row.key]: v }))}
@@ -171,7 +175,7 @@ function SettingsEditor ({ terminal, config, store, validationMessages }) {
               </SettingsSection>
             ))}
             {!sections.length && !showReset && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} />}
-            {showReset && <Button className='preferences-reset' onClick={reset}>{resetLabel}</Button>}
+            {showReset && visibleSections.length === sections.length && <Button className='preferences-reset' onClick={reset}>{resetLabel}</Button>}
           </>
           )}
     </div>

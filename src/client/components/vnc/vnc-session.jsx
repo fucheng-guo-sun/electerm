@@ -1,5 +1,6 @@
 import { PureComponent, createRef } from 'react'
 import { createTerm } from '../terminal/terminal-apis'
+import getProxy from '../../common/get-proxy.js'
 import { graphicsTarget } from '../terminal/terminal-transport.js'
 import deepCopy from 'json-deep-copy'
 import clone from '../../common/to-simple-obj'
@@ -212,6 +213,7 @@ export default class VncSession extends PureComponent {
   remoteInit = async (term = this.term) => {
     this.channelLifetime?.abort()
     const lifetime = this.channelLifetime = new AbortController()
+    this.setStatus(statusMap.processing)
     this.vncFailureReason = ''
     this.setState({
       loading: true,
@@ -242,7 +244,9 @@ export default class VncSession extends PureComponent {
       uid: tab.id,
       srcTabId: tab.id,
       termType: type,
-      ...tab
+      ...tab,
+      proxy: getProxy(tab, config),
+      readyTimeout: tab.readyTimeout ?? config.sshReadyTimeout
     })
     if (lifetime.signal.aborted) return
     const r = await createTerm(opts, lifetime.signal)
@@ -258,7 +262,6 @@ export default class VncSession extends PureComponent {
       this.setStatus(statusMap.error)
       return
     }
-    this.setStatus(statusMap.success)
     const { pid, port } = r
     this.pid = pid
     this.port = port

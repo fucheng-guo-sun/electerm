@@ -29,8 +29,10 @@ import { DownOutlined, EditOutlined } from '@ant-design/icons'
 import { refs } from '../common/ref'
 import { backspaceSequence } from '../../common/terminal-key-sequences.js'
 import { shortcutBarHeight } from '../../common/constants'
+import { pinchStartEvent } from '../../common/pinch-zoom.js'
 import ShortcutBarEdit from './shortcut-bar-edit'
-import { KEYBOARD_MIN } from './shortcut-bar-entry'
+import { isMobileClient } from '../../common/mobile-client.js'
+import { watchShortcutOffset } from './shortcut-bar-keyboard.js'
 import { candidates, loadActive, saveActive, ESC } from './shortcut-bar-defs'
 import { createKeyRepeat } from './shortcut-bar-press'
 import './shortcut-bar.styl'
@@ -160,36 +162,17 @@ function ShortcutBar (props) {
   // and the layout viewport is exactly the covered height: lift the bar by
   // that much so it rides just above the keyboard.
   const [kbOffset, setKbOffset] = useState(0)
-  const kbBaselineRef = useRef({ height: 0, width: 0 })
+  const trackViewport = store.shortcutBarVisible || !isMobileClient()
 
   useEffect(() => {
-    const vv = window.visualViewport
-    if (!vv) {
+    // A form keyboard can animate through many viewport sizes while the
+    // terminal is covered. Sample the current size when the bar returns.
+    if (!trackViewport) {
+      setKbOffset(0)
       return
     }
-    // while no keyboard is up, layout viewport == visual viewport (offsetTop
-    // 0); keep refreshing the baseline so a later comparison is accurate.
-    function sync () {
-      if (vv.offsetTop <= 1) {
-        kbBaselineRef.current = { height: window.innerHeight, width: vv.width }
-      }
-      const { height, width } = kbBaselineRef.current
-      // a keyboard changes height only — ignore rotation / pinch-zoom, which
-      // change width too.
-      const sameWidth = Math.abs(vv.width - width) < 20
-      const covered = sameWidth ? height - vv.height - vv.offsetTop : 0
-      setKbOffset(covered > KEYBOARD_MIN ? Math.ceil(covered) : 0)
-    }
-    sync()
-    vv.addEventListener('resize', sync)
-    vv.addEventListener('scroll', sync)
-    window.addEventListener('resize', sync)
-    return () => {
-      vv.removeEventListener('resize', sync)
-      vv.removeEventListener('scroll', sync)
-      window.removeEventListener('resize', sync)
-    }
-  }, [])
+    return watchShortcutOffset(setKbOffset)
+  }, [trackViewport])
 
   // keep the offset in a CSS var consumed by shortcut-bar.styl, and expose the
   // lifted height so layout.jsx can shrink the terminal accordingly.
@@ -264,6 +247,13 @@ function ShortcutBar (props) {
       // user needs to "not double", so no click has to be swallowed
       repeatRef.current.cancel(ev)
     }
+    function onPinch (ev) {
+      // A second key takes over the repeat until movement confirms a pinch.
+      if (Array.from(ev.detail).some(t => t.target.closest?.('.shortcut-bar-btn'))) {
+        repeatRef.current.cancel()
+        swallowClickRef.current = true
+      }
+    }
     // Catch-all for focus theft, and the reliable half of the fix.
     //
     // Reclaiming focus at pointerdown is too early to be trustworthy: Chromium
@@ -290,10 +280,12 @@ function ShortcutBar (props) {
     }
     window.addEventListener('pointerup', onGlobalRelease)
     window.addEventListener('pointercancel', onGlobalCancel)
+    window.addEventListener(pinchStartEvent, onPinch)
     window.addEventListener('focusin', onFocusIn)
     return () => {
       window.removeEventListener('pointerup', onGlobalRelease)
       window.removeEventListener('pointercancel', onGlobalCancel)
+      window.removeEventListener(pinchStartEvent, onPinch)
       window.removeEventListener('focusin', onFocusIn)
       // unmount (or the bar going away) must not leave a timer running
       repeatRef.current.dispose()

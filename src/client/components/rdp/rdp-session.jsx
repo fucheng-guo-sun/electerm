@@ -1,5 +1,6 @@
 import { PureComponent, createRef } from 'react'
 import { createTerm } from '../terminal/terminal-apis'
+import getProxy from '../../common/get-proxy.js'
 import { graphicsTarget } from '../terminal/terminal-transport.js'
 import deepCopy from 'json-deep-copy'
 import { pick } from 'lodash-es'
@@ -158,6 +159,7 @@ export default class RdpSession extends PureComponent {
    */
   remoteInit = async (credOverride) => {
     const lifetime = this.channelLifetime = new AbortController()
+    this.setStatus(statusMap.processing)
     this.setState({
       loading: true
     })
@@ -193,7 +195,9 @@ export default class RdpSession extends PureComponent {
       uid: tab.id,
       srcTabId: tab.id,
       termType: type,
-      ...tab
+      ...tab,
+      proxy: getProxy(tab, config),
+      readyTimeout: tab.readyTimeout ?? config.sshReadyTimeout
     })
 
     if (lifetime.signal.aborted) return
@@ -230,8 +234,6 @@ export default class RdpSession extends PureComponent {
     if (lifetime.signal.aborted) return
     const proxyAddress = graphicsTarget(r, 'rdp', { width, height },
       () => this.buildWsUrl(port, 'rdp', `&width=${width}&height=${height}`))
-    this.setStatus(statusMap.success)
-
     const mode = logonSettings(tab)
 
     try {
@@ -239,6 +241,7 @@ export default class RdpSession extends PureComponent {
       if (!canvas) {
         this.log('Canvas ref not available', 'error')
         this.setState({ loading: false })
+        this.setStatus(statusMap.error)
         return
       }
 
@@ -306,6 +309,7 @@ export default class RdpSession extends PureComponent {
         return
       }
       this.session = session
+      this.setStatus(statusMap.success)
       // logged on with a password typed in the form: save or offer it; only
       // NLA proves it, without NLA it is not even sent
       if (credOverride?.password && mode.nla) {

@@ -3,6 +3,7 @@
  */
 
 import { resolveSshAuth } from '../common/ssh-auth-fields.js'
+import { getBatchTerminals } from './quick-command'
 import { requestAgentNotificationPermission } from '../common/ai-feature'
 import handleError from '../common/error-handler'
 import Modal from '../components/common/modal'
@@ -72,9 +73,13 @@ export default Store => {
 
   Store.prototype.openInfoPanelAction = function () {
     const { store } = window
+    // Only a tab that's still starting or switching panes needs a retry.
+    const term = refs.get('term-' + store.activeTabId)
+    if (term?.isActiveTerminal()) return term.handleShowInfo()
     setTimeout(() => {
-      const term = refs.get('term-' + store.activeTabId)
-      term && term.handleShowInfo()
+      if (store.rightPanelVisible && store.rightPanelTab === 'info') {
+        refs.get('term-' + store.activeTabId)?.handleShowInfo()
+      }
     }, 300)
   }
 
@@ -110,6 +115,8 @@ export default Store => {
     }
     window.pre.runGlobalAsync('setWindowSize', {
       ...update,
+      // Restore native dimensions even when the page is zoomed.
+      innerWidth: window.outerWidth,
       height: window.outerHeight
     })
   }, 100, {
@@ -433,18 +440,21 @@ export default Store => {
       requestAgentNotificationPermission(refsStatic.get('AIChat')?.mode ?? ls.getItem(aiChatModeLsKey))
     }
     store.handleOpenAIPanel()
+    // Wait for the lazy panel without submitting the user's current draft.
     setTimeout(() => {
-      refsStatic.get('AIChat')?.setPrompt(`explain terminal output: ${txt}`)
-    }, 500)
-    setTimeout(() => {
-      refsStatic.get('AIChat')?.handleSubmit()
+      refsStatic.get('AIChat')?.submitExplanation(`explain terminal output: ${txt}`)
     }, 1200)
   }
 
+  Store.prototype.runBatchInput = function (cmd, ids) {
+    const targets = getBatchTerminals(ids)
+    if (!targets) return false
+    targets.forEach(term => term.batchInput(cmd))
+    return true
+  }
+
   Store.prototype.runCommandInTerminal = function (cmd) {
-    window.store.batchInputSelectedTabIds.forEach(id => {
-      refs.get('term-' + id)?.runQuickCommand(cmd)
-    })
+    getBatchTerminals(window.store.batchInputSelectedTabIds)?.forEach(term => term.runQuickCommand(cmd))
   }
 
   // Update one entry immutably. Both halves matter:
@@ -480,14 +490,14 @@ export default Store => {
     const { store } = window
     store.currentChatSessionId = uid()
     store.showChatSessions = false
-    window.localStorage.setItem(lastAiChatSessionIdKey, store.currentChatSessionId)
+    ls.setItem(lastAiChatSessionIdKey, store.currentChatSessionId)
   })
 
   Store.prototype.loadChatSession = action(function (sessionId) {
     const { store } = window
     store.currentChatSessionId = sessionId
     store.showChatSessions = false
-    window.localStorage.setItem(lastAiChatSessionIdKey, sessionId)
+    ls.setItem(lastAiChatSessionIdKey, sessionId)
   })
 
   Store.prototype.deleteChatSession = action(function (sessionId) {
@@ -746,7 +756,7 @@ export default Store => {
   }
 
   Store.prototype.runCmdFromHistory = function (cmd) {
-    window.store.runQuickCommand(cmd)
+    if (window.store.runQuickCommand(cmd) === false) return
     window.store.addCmdHistory(cmd)
   }
 }

@@ -12,16 +12,15 @@
  * unrecognized object now raises instead of silently importing nothing.
  */
 
-import { validateImportIds } from './validate-import-ids.js'
+import { normalizeImportIds } from './validate-import-ids.js'
 
 function isPlainObject (value) {
   return Object.prototype.toString.call(value) === '[object Object]'
 }
 
-// a bookmark points at something to connect to (ssh/telnet host, serial path,
-// web url); a container object does not
+// A local terminal has no remote host, serial path or web URL.
 function isBookmark (obj) {
-  return 'host' in obj || 'path' in obj || 'url' in obj
+  return obj.type === 'local' || 'host' in obj || 'path' in obj || 'url' in obj
 }
 
 function unsupported () {
@@ -54,7 +53,8 @@ export default function parseBookmarkImport (content) {
   } else {
     throw unsupported()
   }
-  validateImportIds(bookmarks, 'bookmarks')
-  validateImportIds(bookmarkGroups, 'bookmarkGroups')
-  return { bookmarks, bookmarkGroups }
+  return {
+    bookmarks: normalizeImportIds(bookmarks, 'bookmarks', { mergeDuplicates: true }),
+    bookmarkGroups: normalizeImportIds(bookmarkGroups, 'bookmarkGroups', { mergeDuplicates: true })
+  }
 }

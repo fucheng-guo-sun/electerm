@@ -2,10 +2,8 @@
  * db common methods
  */
 
-import {
-  settingMap
-} from '../common/constants'
-import { without, isArray } from 'lodash-es'
+import { isArray } from 'lodash-es'
+import { dbNames, dbNamesForSync } from './db-names.js'
 import handleError from './error-handler'
 import generate from './uid'
 import safeParse from './to-simple-obj'
@@ -21,35 +19,8 @@ const dbAction = (...args) => {
     .catch(handleError)
 }
 
-/**
- * standalone db names
- */
-export const dbNames = [
-  ...without(
-    Object.keys(settingMap),
-    settingMap.setting,
-    settingMap.widgets
-  ),
-  'history',
-  'terminalCommandHistory',
-  'aiChatHistory',
-  'autoRunWidgets'
-]
-export const dbNamesForSync = [
-  ...without(
-    Object.keys(settingMap),
-    settingMap.setting,
-    settingMap.widgets
-  )
-]
-
-export const dbNamesForWatch = [
-  ...dbNamesForSync,
-  'history',
-  'terminalCommandHistory',
-  'aiChatHistory',
-  'autoRunWidgets'
-]
+export { dbNames, dbNamesForSync }
+export const dbNamesForWatch = [...dbNames]
 
 // The main process commits the initial row and its image files together,
 // before the renderer publishes the turn. Count that row in the next diff,
@@ -61,7 +32,9 @@ export async function saveChatImageTurn (entry) {
   const saved = await window.pre.runGlobalAsync('saveAIChatImageTurn', { _id: id, ...row })
   if (!saved) throw new Error('Could not save chat images')
   const turn = { ...entry, attachments: saved.attachments }
-  savedChatImageTurns.set(id, turn)
+  // Keep the baseline separate from the turn Manate wraps in the store.
+  // The next history update sends both versions through Electron IPC.
+  savedChatImageTurns.set(id, safeParse(turn))
   return turn
 }
 
@@ -196,8 +169,8 @@ export async function getData (name) {
  * @param {Array<string>} names
  * @returns {Promise<Object>} fields to assign to the store
  */
-export async function fetchInitDataAll (names = dbNames) {
-  const payload = await window.pre.runGlobalAsync('loadInitData', names)
+export async function fetchInitDataAll (names = dbNames, request) {
+  const payload = await (request || window.pre.runGlobalAsync('loadInitData', names))
     .catch(() => null)
   const built = buildInitData(payload, names)
   if (built) {

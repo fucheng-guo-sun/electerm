@@ -1,9 +1,11 @@
 /**
  * Common utilities for config initValues
  */
-import { newBookmarkIdPrefix, authTypeMap } from '../../../common/constants.js'
+import { isNewBookmarkId, authTypeMap } from '../../../common/constants.js'
 import { getColorFromCategory, getIconFromCategory } from '../../../common/get-category-color.js'
 import findBookmarkGroupId from '../../../common/find-bookmark-group-id.js'
+import { sshFormValues } from '../../../common/ssh-auth-fields.js'
+import { includeDeferredFields } from './edit-fields.js'
 import deepCopy from 'json-deep-copy'
 
 /**
@@ -18,7 +20,7 @@ export function createBaseInitValues (props, sessionType, defaults = {}) {
   const id = formData.id || ''
 
   // Determine bookmark group ID
-  const initBookmarkGroupId = !id.startsWith(newBookmarkIdPrefix)
+  const initBookmarkGroupId = !isNewBookmarkId(id)
     ? findBookmarkGroupId(bookmarkGroups, id)
     : currentBookmarkGroupId
 
@@ -95,4 +97,12 @@ export function getAuthTypeDefault (props) {
     r.authType = authTypeMap.profiles
   }
   return r
+}
+
+export function bookmarkFormValues (config, form, values, formData) {
+  const tabs = typeof config.tabs === 'function' ? config.tabs() : config.tabs
+  if (tabs?.length > 1) values = includeDeferredFields(tabs, form.getFieldsValue(true), values)
+  if (config.key === 'ssh') return sshFormValues(form, values, formData)
+  const merged = { ...formData, ...values }
+  return config.formValues ? config.formValues(merged) : merged
 }

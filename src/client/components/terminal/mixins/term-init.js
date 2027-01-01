@@ -1,12 +1,4 @@
-import {
-  loadTerminal,
-  loadFitAddon,
-  loadSerializeAddon,
-  loadSearchAddon,
-  loadLigaturesAddon,
-  loadUnicode11Addon,
-  loadImageAddon
-} from '../xterm-loader.js'
+import { loadTerminalDependencies } from '../xterm-loader.js'
 import { isEqual, throttle } from 'lodash-es'
 import { CommandTrackerAddon } from '../command-tracker-addon.js'
 import { Osc52Addon } from '../osc52-addon.js'
@@ -15,6 +7,7 @@ import { isWin } from '../../../common/platform.js'
 import { fileUrlToPath } from '../local-path-links.js'
 import { refsStatic } from '../../common/ref.js'
 import keyControlPressed from '../../../common/key-control-pressed.js'
+import { listenOscNotifications } from '../../../common/osc-notification.js'
 
 /**
  * How many matches the search addon highlights (and reports) at once. Its
@@ -38,15 +31,8 @@ export const initMixin = {
     // on DOM, and the lifecycle controller activates WebGL lazily once it is
     // really visible and re-applies the theme there.
     const tc = this.getRendererThemeConfig(rendererTypes.dom)
-    const [Terminal, FitAddon, SerializeAddon, SearchAddon, LigaturesAddon, Unicode11Addon, ImageAddon] = await Promise.all([
-      loadTerminal(),
-      loadFitAddon(),
-      loadSerializeAddon(),
-      loadSearchAddon(),
-      loadLigaturesAddon(),
-      loadUnicode11Addon(),
-      tab.enableTerminalImage ? loadImageAddon() : null
-    ])
+    const [Terminal, FitAddon, SerializeAddon, SearchAddon, LigaturesAddon, Unicode11Addon, ImageAddon] =
+      await loadTerminalDependencies(tab.enableTerminalImage)
     const term = new Terminal({
       allowProposedApi: true,
       // Old configs or imports can contain a fractional line count.
@@ -148,6 +134,8 @@ export const initMixin = {
     term.onTitleChange(this.onOscTitleChange)
     // BEL (\x07): ask for attention when the user is not looking at this tab.
     term.onBell(() => window.store.notifyTabBell(this.props.tab.id))
+    // OSC 9 and OSC 777: the same, with a message to show (#5149).
+    listenOscNotifications(term, message => window.store.notifyTabBell(this.props.tab.id, message))
     term.options.mouseEventsRequireAlt = !!this.props.config.mouseEventsRequireAlt
     term.options.scrollOnEraseInDisplay = !!this.props.config.scrollOnEraseInDisplay
     this.term = term

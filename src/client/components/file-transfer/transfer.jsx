@@ -10,6 +10,7 @@ import {
   getFolderFromFilePath
 } from '../sftp/file-read'
 import { fileEntryPath } from '../../common/resolve'
+import { tagFilename } from '../../common/sanitize-filename'
 import { isMac, isWin } from '../../common/platform'
 import planFtpFolder from './plan-ftp-folder'
 import { refsTransfers, refsStatic, refs } from '../common/ref'
@@ -17,6 +18,14 @@ import { notification } from '../common/notification'
 import './transfer.styl'
 
 const { assign } = Object
+
+// The folder is the only queue entry that prevents a tab move. Keep it
+// there until every operation already started in this batch has settled.
+async function finishFolderBatch (tasks) {
+  const results = await Promise.allSettled(tasks)
+  const failure = results.find(result => result.status === 'rejected')
+  if (failure) throw failure.reason
+}
 
 export default class TransportAction extends Component {
   constructor (props) {
@@ -474,11 +483,11 @@ export default class TransportAction extends Component {
   }
 
   handleRename = (fromPath, isRemote) => {
-    const { path, base, ext } = getFolderFromFilePath(fromPath, isRemote)
-    const newName = `${base}(rename-${generate()})${ext ? '.' + ext : ''}`
+    const parts = getFolderFromFilePath(fromPath, isRemote)
+    const newName = tagFilename(parts, `(rename-${generate()})`)
     const newPath = isRemote
       ? fromPath.slice(0, fromPath.lastIndexOf('/') + 1) + newName
-      : fileEntryPath({ type: typeMap.local, path, name: newName })
+      : fileEntryPath({ type: typeMap.local, path: parts.path, name: newName })
     return {
       newPath,
       newName
@@ -586,7 +595,7 @@ export default class TransportAction extends Component {
         return this.transferFileAsSubTransfer(itemTransfer)
       })
 
-      await Promise.all(promises)
+      await finishFolderBatch(promises)
     }
   }
 
@@ -617,7 +626,7 @@ export default class TransportAction extends Component {
       })
 
       // Create all folders in this batch concurrently
-      await Promise.all(createFolderPromises)
+      await finishFolderBatch(createFolderPromises)
     }
 
     // Step 2: Process contents of each folder sequentially

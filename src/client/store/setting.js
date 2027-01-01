@@ -130,11 +130,12 @@ export default Store => {
     store.openSettingModal()
   }
 
-  Store.prototype.openRemoteHost = function () {
+  Store.prototype.openRemoteHost = function (toggle = true) {
     const { store } = window
     if (window.et.isWebApp) return
     if (store.showModal === modals.setting && store.settingItem.id === settingRemoteId) {
-      return store.hideSettingModal()
+      if (toggle) store.hideSettingModal()
+      return
     }
     store.settingTab = settingMap.setting
     store.setSettingItem(settingList().find(item => item.id === settingRemoteId))
@@ -157,10 +158,8 @@ export default Store => {
       })
       store.setSettingItem(settingList().find(d => d.id === settingSyncId))
       store.openSettingModal()
-      // on mobile, jump straight to the sync form instead of the menu list
-      if (store.isMobile) {
-        store.settingMobileView = 'content'
-      }
+      // Direct links open the editor at every single-column width.
+      store.settingMobileView = 'content'
     })
   }
 
